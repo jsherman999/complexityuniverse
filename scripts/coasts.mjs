@@ -1,6 +1,11 @@
 import fs from 'node:fs'
-import { mesh } from 'topojson-client'
-const earth = JSON.parse(fs.readFileSync('node_modules/world-atlas/land-110m.json'))
+import { feature, mesh } from 'topojson-client'
+const earth = JSON.parse(fs.readFileSync(new URL(import.meta.resolve('world-atlas/land-110m.json'))))
+fs.mkdirSync('renders', { recursive: true })
+fs.writeFileSync(
+  'renders/land.json',
+  JSON.stringify(feature(earth, earth.objects.land).features[0].geometry),
+)
 const pairs = []
 for (const path of mesh(earth, earth.objects.land).coordinates) {
   for (let i = 1; i < path.length; i++) pairs.push(...path[i - 1], ...path[i])

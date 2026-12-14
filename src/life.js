@@ -14,177 +14,193 @@ export async function coastlines() {
   geo.setAttribute('position', new T.Float32BufferAttribute(points, 3))
   const path = new T.LineSegments(
     geo,
-    new T.LineBasicMaterial({ color: 0x71f9de, transparent: true, opacity: 0.54, depthWrite: false }),
+    new T.LineBasicMaterial({ color: 0x71f9de, transparent: true, opacity: 0.73, depthWrite: false }),
   )
   path.scale.setScalar(1.006)
   return path
 }
-export async function loadRichness() {
-  const response = await fetch(new URL('../assets/richness.bin', import.meta.url))
-  const cells = new DataView(await response.arrayBuffer())
-  const sites = []
-  for (let i = 0; i < 90 * 180; i++) {
-    const count = cells.getUint16(i * 2, true)
-    if (count < 1) continue
-    const lat = 89 - 2 * Math.floor(i / 180),
-      lon = 2 * (i % 180) - 179
-    const a = (lat * tau) / 360,
-      b = (lon * tau) / 360
-    const normal = new T.Vector3(Math.cos(a) * Math.sin(b), Math.sin(a), Math.cos(a) * Math.cos(b))
-    sites.push({ lat, lon, count, normal, height: Math.min(1, (count / 7000) ** 0.38) })
-  }
-  return sites.sort((a, b) => b.count - a.count)
-}
 
-// xyz is the root. A separate offset attribute lets the canopy grow from precisely
-// registered geographic locations as the viewer switches scales or changes weights.
+export async function loadDiversity() {
+  const response = await fetch(new URL('../assets/diversity.bin', import.meta.url))
+  const cells = new DataView(await response.arrayBuffer())
+  if (cells.byteLength !== 360 * 180 * 2) throw Error('Unexpected diversity grid')
+  const sites = []
+  for (let i = 0; i < 360 * 180; i++) {
+    const index = cells.getUint16(2 * i, true) / 1000
+    if (index > 0) sites.push({ lat: 89.5 - Math.floor(i / 360), lon: (i % 360) - 179.5, index })
+  }
+  return sites
+}
+export const regions = {
+  amazon: { lat: -4.5, lon: -64.5 },
+  sahara: { lat: 24.5, lon: 12.5 },
+}
+export function direction(lat, lon) {
+  const a = (lat * tau) / 360,
+    b = (lon * tau) / 360
+  return new T.Vector3(Math.cos(a) * Math.sin(b), Math.sin(a), Math.cos(a) * Math.cos(b))
+}
+// Use the same response everywhere. Longitude cells narrow near the poles.
+export const stemsPerCell = (index, lat) => (0.6 + 21 * index ** 1.45) * Math.cos((lat * tau) / 360)
+export const envelope = (index) => index ** 1.16
+
+// All levels of detail share a filament's geographic root, tangent and bend.
+// The paired rails separate continuously as pixels become available.
+const vertexShader = `
+attribute vec3 root;
+attribute vec4 form;
+varying vec4 color;
+uniform float grow,fade,tick,pixel,detail,density,isolate,macro;
+uniform vec3 region;
+void main(){
+  float u=position.x;
+  float h=form.x, seed=form.y, index=form.z, pick=form.w;
+  vec3 right=normalize(vec3(root.z,0.,-root.x)),up=cross(root,right);
+  float phase=seed*174.;
+  float flow=sin(dot(root,vec3(11.,17.,14.))+tick*.17);
+  float s=sin(phase+u*4.3),w=cos(seed*116.+u*5.);
+  float bend=.45*flow+.55*sin(seed*51.);
+  float wave=sin(tick*.48+root.y*13.+u*3.3+seed*.75);
+  float dx=(.19*bend+.038*wave+.029*s)*u+.065*sin(root.z*19.+3.6*u);
+  float dy=(.17*cos(phase)+.033*wave+.028*w)*u+.07*cos(root.x*24.+u*4.2);
+  float reach=u*grow*h;
+  vec3 center=root*1.002+reach*(root+right*dx+up*dy);
+  vec3 normal=normalize((modelViewMatrix*vec4(root,0.)).xyz);
+  float depth=smoothstep(-.5,.72,normal.z);
+  float fresnel=1.-smoothstep(.70,1.,normal.z);
+  float dpr=density;
+  float surface=length((modelViewMatrix*vec4(center,0.)).xy)/length((modelViewMatrix*vec4(root,0.)).xyz);
+  float area=1.-smoothstep(.065,.195,distance(root,region));
+  float front=mix(.075,1.,smoothstep(.75,1.3,surface));
+  float regionFade=mix(1.,mix(.006,1.,area),isolate);
+  vec3 tip=center;
+  vec3 tint=mix(vec3(.024,.095,.33),vec3(.0,.69,.64),smoothstep(.0,.66,u));
+  tint=mix(tint,vec3(.78,1.,.91),smoothstep(.63,1.,u));
+  tint=mix(tint,vec3(1.,.85,.48),smoothstep(.72,1.,index)*u*u*.88);
+  float power=(.45+.55*depth)*(.25+.75*fresnel);
+  float alpha=power*(.047+.135*u)*(.45+.8*seed);
+  #ifdef TIP
+    gl_PointSize=clamp(dpr*(.85+1.4*seed),1.,5.);
+    alpha=power*(.52+.34*s)*(.75+.25*sin(seed*142.+tick));
+    alpha*=(1.-.987*detail)*front;
+  #elif defined(DNA)
+    float reveal=detail;
+    float angle=phase+u*6.2831853*(3.+floor(seed*4.))+tick*.19;
+    float hero=step(1.5,pick);
+    float radius=(.031+.017*hero)*min(grow*h,3.3)*smoothstep(0.,.15,u)*detail;
+    vec3 normalAxis=normalize(root+2.*u*(right*.19*bend+up*.17*cos(phase)));
+    vec3 A=normalize(cross(normalAxis,up)), B=cross(A,normalAxis);
+    vec3 twist=A*sin(angle)+B*cos(angle);
+    tip+=twist*radius*position.y;
+    float rim=normalize((modelViewMatrix*vec4(twist,0.)).xyz).z*position.y;
+    float contrast=mix(.022,.009,detail)+.09*pick*pick;
+    if (pick>.96) contrast=.86;
+    if (hero>.5) contrast=1.25;
+    contrast*=mix(1.,hero>.5?1.:.085,macro);
+    contrast*=mix(.04,1.,smoothstep(.35,1.32,surface));
+    vec3 rail=position.y<0.?vec3(.09,.84,1.):vec3(.60,.40,1.);
+    rail=mix(rail,vec3(1.,.92,.6),u*u*.44);
+    tint=mix(rail,vec3(.86,.94,1.),.44*position.z);
+    alpha=(.76+.36*rim)*reveal*contrast*(1.-.39*position.z)*power*1.6;
+    #ifdef BEAD
+      gl_PointSize=clamp((1.95+2.2*hero+.86*rim)*dpr*min(2.0,pixel/dpr/285.),1.,9.);
+      alpha*=.82;
+    #endif
+  #else
+    // Understory branches, interleaved with the central line.
+    tip+=(right*cos(phase+u)+up*sin(phase-u))*position.y*grow*h;
+    alpha*=(1.-.951*detail)*front;
+    alpha*=1.-.36*position.z;
+  #endif
+  color=vec4(tint,alpha*fade*regionFade);
+  gl_Position=projectionMatrix*modelViewMatrix*vec4(tip,1.);
+}`
+const fragmentShader = `
+varying vec4 color;
+void main(){
+ float a=color.a;
+ #if defined(TIP) || defined(BEAD)
+   a*=1.-smoothstep(.10,.5,distance(gl_PointCoord,vec2(.5)));
+ #endif
+ gl_FragColor=vec4(color.rgb,a);
+}`
+
 export function canopy(sites, uniforms) {
   const group = new T.Group(),
-    rng = random(8266)
-  const lines = { p: [], d: [], c: [] },
-    stars = { p: [], d: [], c: [], r: [] }
-  const start = new T.Color('#01ab91'),
-    end = new T.Color('#68ffcd'),
-    gold = new T.Color('#c0ffe5')
-  const vertexShader = `
-    attribute vec3 shoot;
-    attribute vec3 tint;
-    attribute float radius;
-    varying vec3 vC;
-    uniform float grow;
-    uniform float pixel;
-    uniform float tick;
-    void main(){
-      vec3 tip=shoot*grow;
-      float d=length(tip);
-      tip.x+=sin(tick*0.6+position.y*9.+d*3.)*d*.009;
-      vec4 mv=modelViewMatrix*vec4(position+tip,1.);
-      gl_Position=projectionMatrix*mv;
-      vC=tint;
-      #ifdef SPARK
-        gl_PointSize=clamp(radius*pixel*.009,1.,10.);
-        vC*=.86+.14*sin(tick*2.+radius*10.+position.z*48.);
-      #endif
-    }`
-  const fragmentShader = `
-    varying vec3 vC;
-    uniform float fade;
-    void main(){
-      float a=fade;
-      #ifdef SPARK
-        a*=1.-smoothstep(.18,.50,distance(gl_PointCoord,vec2(.5)));
-      #endif
-      gl_FragColor=vec4(vC,a);
-    }`
-  function add(store, normal, delta, col, strength, size = 1) {
-    store.p.push(...normal.toArray())
-    store.d.push(...delta.toArray())
-    store.c.push(strength * col.r, strength * col.g, strength * col.b)
-    if (store.r) store.r.push(size)
-  }
-  const axes = [],
-    prominent = []
-  for (const s of sites) {
-    const { normal: n, height: h, count } = s
-    const side = new T.Vector3(n.z, 0, -n.x).normalize()
-    const up = new T.Vector3().crossVectors(n, side)
-    const root = n.clone().multiplyScalar(1.003)
-    const dot = (a, b) => a.dot(b)
-    const hero = count > 900 && prominent.every((p) => dot(p, n) < 0.869)
-    const coil = hero || (count > 680 && axes.every((p) => dot(p, n) < 0.979))
-    if (hero) prominent.push(n)
-    if (coil) axes.push(n)
-    // A helix reaches the measured local envelope. Fine understory stems fill
-    // the region below it. Large helices mark spatially separated local maxima.
-    const length = h * (coil ? (hero ? 1 : 0.76) : 0.1 + 0.43 * rng())
-    const roll = rng() * tau,
-      drift = (rng() - 0.5) * 0.31
-    const point = (u, angle = 0, width = 0) => {
-      const r = width * (0.85 + 0.15 * Math.sin(roll + u * 4))
-      return n
-        .clone()
-        .multiplyScalar(u * length)
-        .addScaledVector(
-          side,
-          length * (0.09 * Math.sin(roll + u * 3) * u + drift * u * u + Math.cos(angle) * r),
-        )
-        .addScaledVector(up, length * (0.11 * Math.cos(roll + u * 3) * u + Math.sin(angle) * r))
-    }
-    const tint = end.clone().lerp(gold, Math.max(0, (h - 0.64) * 2.4))
-    const blue = new T.Color('#3e89ff')
-    if (count >= 12) {
-      const base = point(0),
-        tip = point(1)
-      add(lines, root, base, start, 0.058)
-      add(lines, root, tip, tint, 0.045 + 0.09 * h)
-      add(stars, root, tip, tint, 0.23 + 0.5 * h, 0.55 + rng() * 1.1)
-      if (!coil && count > 680) {
-        for (let i = 0; i < 2; i++) {
-          const u = 0.5 + rng() * 0.48,
-            p = point(u),
-            q = point(u + 0.1, rng() * tau, 0.076)
-          add(lines, root, p, start, 0.16)
-          add(lines, root, q, end, 0.18)
-          add(stars, root, q, end, 0.73, rng() * 1.7)
-        }
+    rng = random(424462)
+  const fine = { roots: [], forms: [] },
+    macro = { roots: [], forms: [] }
+  for (const { lat, lon, index } of sites) {
+    const count = Math.floor(stemsPerCell(index, lat) + rng())
+    for (let j = 0; j < count; j++) {
+      const n = direction(lat + rng() - 0.5, lon + rng() - 0.5)
+      const h = envelope(index) * (0.33 + 0.67 * rng() ** 0.72)
+      const seed = rng(),
+        pick = rng()
+      fine.roots.push(n.x, n.y, n.z)
+      fine.forms.push(h, seed, index, pick)
+      if (rng() < 0.017 && h > 0.045) {
+        macro.roots.push(n.x, n.y, n.z)
+        macro.forms.push(h, seed, index, pick)
       }
     }
-    add(stars, root, new T.Vector3(), start, count > 12 ? 0.46 : 0.05, 1.35)
-    if (!coil) continue
-    const steps = hero ? 118 : 38,
-      cycles = hero ? 2.28 : 1.65,
-      width = hero ? 0.097 : 0.062
-    const phase = (u) => u * cycles * tau + roll
-    for (let strand = 0; strand < 2; strand++) {
-      let last
-      for (let k = 0; k <= steps; k++) {
-        const u = k / steps,
-          p = point(u, phase(u) + strand * Math.PI, width)
-        const color = (strand ? blue : start).clone().lerp(tint, u ** 1.46)
-        if (last) {
-          add(lines, root, last, color, hero ? 1 : 0.51)
-          add(lines, root, p, color, hero ? 1 : 0.51)
-        }
-        if (hero || k % 2 === 0) add(stars, root, p, color, hero ? 1 : 0.69, hero ? 1.94 : 0.95)
-        if (hero) {
-          const fleck = p
-            .clone()
-            .addScaledVector(side, (rng() - 0.5) * 0.035)
-            .addScaledVector(up, (rng() - 0.5) * 0.035)
-          add(stars, root, fleck, color, 0.76, rng() * 1.4)
-        }
-        last = p
-      }
-    }
-    const rungs = hero ? 24 : 14
-    for (let k = 0; k <= rungs; k++) {
-      const u = k / rungs
-      add(lines, root, point(u, phase(u), width), start, hero ? 0.68 : 0.27)
-      add(lines, root, point(u, phase(u) + Math.PI, width), end, hero ? 0.82 : 0.37)
-    }
   }
-  for (const store of [lines, stars]) {
-    const geo = new T.BufferGeometry()
-    for (const [key, attr] of [
-      ['p', 'position'],
-      ['d', 'shoot'],
-      ['c', 'tint'],
-      ['r', 'radius'],
-    ]) {
-      if (store[key]) geo.setAttribute(attr, new T.Float32BufferAttribute(store[key], key === 'r' ? 1 : 3))
-    }
-    const shader = new T.ShaderMaterial({
+  // Pick widely separated filaments to stay in focus. Leave the thousands
+  // between them as a soft field so that neighboring rails remain legible.
+  const hero = direction(regions.amazon.lat, regions.amazon.lon)
+  const big = [hero]
+  for (let k = 0; k < macro.forms.length; k += 4) {
+    const n = new T.Vector3().fromArray(macro.roots, k * 0.75)
+    if (macro.forms[k] > 0.122 && big.every((d) => d.dot(n) < 0.973)) {
+      big.push(n)
+      macro.forms[k + 3] = 1
+    } else macro.forms[k + 3] *= 0.83
+  }
+  const amazon = sites.find((s) => s.lat === regions.amazon.lat && s.lon === regions.amazon.lon)
+  for (const store of [fine, macro]) {
+    store.roots.push(...hero.toArray())
+    store.forms.push(envelope(amazon.index) * 0.91, 0.453, amazon.index, 2)
+  }
+  function draw(store, coords, defines, points = false) {
+    const geom = new T.InstancedBufferGeometry()
+    geom.setAttribute('position', new T.Float32BufferAttribute(coords, 3))
+    geom.setAttribute('root', new T.InstancedBufferAttribute(new Float32Array(store.roots), 3))
+    geom.setAttribute('form', new T.InstancedBufferAttribute(new Float32Array(store.forms), 4))
+    geom.instanceCount = store.roots.length / 3
+    const mat = new T.ShaderMaterial({
       uniforms,
+      defines,
       vertexShader,
       fragmentShader,
       transparent: true,
       depthWrite: false,
-      blending: T.AdditiveBlending,
-      defines: store.r ? { SPARK: 1 } : {},
+      blending: defines.DNA || points ? T.AdditiveBlending : T.NormalBlending,
     })
-    const mesh = store.r ? new T.Points(geo, shader) : new T.LineSegments(geo, shader)
-    mesh.frustumCulled = false
-    group.add(mesh)
+    const obj = points ? new T.Points(geom, mat) : new T.LineSegments(geom, mat)
+    obj.frustumCulled = false
+    group.add(obj)
+    return obj
+  }
+  const hairs = [],
+    dna = [],
+    beads = []
+  for (let i = 0; i < 9; i++) hairs.push(i / 9, 0, 0, (i + 1) / 9, 0, 0)
+  for (const u of [0.44, 0.62, 0.76, 0.86]) {
+    hairs.push(u, 0, 1, u + 0.085, 0.029, 1, u, 0, 1, u + 0.069, -0.024, 1)
+  }
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 184; i++) {
+      dna.push(i / 184, side, 0, (i + 1) / 184, side, 0)
+      beads.push(i / 184, side, 0)
+    }
+  }
+  for (let i = 0; i <= 44; i++) dna.push(i / 44, -1, 1, i / 44, 1, 1)
+  draw(fine, hairs, {})
+  draw(fine, [1, 0, 0], { TIP: 1 }, true)
+  const rails = draw(macro, dna, { DNA: 1 })
+  const highlights = draw(macro, beads, { DNA: 1, BEAD: 1 }, true)
+  group.userData.level = (detail) => {
+    rails.visible = highlights.visible = detail > 0.015
   }
   return group
 }

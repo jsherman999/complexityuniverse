@@ -20,6 +20,8 @@ export {
   NormalBlending,
   MeshBasicMaterial,
   PlaneGeometry,
+  InstancedBufferGeometry,
+  InstancedBufferAttribute,
   Sprite,
   SpriteMaterial,
   CanvasTexture,

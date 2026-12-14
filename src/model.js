@@ -150,3 +150,7 @@ export const objects = [
 }))
 export const byId = Object.fromEntries(objects.map((o) => [o.id, o]))
 export const formatSize = (o, physical, w) => (physical ? o.length : score(o, w) + ' CU')
+
+// Keep the reference endpoints at 0 and 100 while compressing small globes.
+export const mapSpan = (cu) => cu * (0.24 + (0.76 * cu) / 100)
+export const physicalSpan = (o) => 0.46 * compressed(o)

@@ -1,7 +1,7 @@
 import * as T from '../vendor/three.js'
 import { random, tau } from './art.js'
 import { canopy } from './life.js'
-import { layerColor } from './planets.js'
+import { bands } from './elements.js'
 
 const rng = random(4183)
 const unit = new T.SphereGeometry(1, 84, 56)
@@ -17,8 +17,12 @@ const fragmentShader = `
  varying vec3 n;
  varying vec3 loc;
  uniform vec3 shell;
+ uniform sampler2D atlas;
  uniform vec3 inside;
- uniform float tick, heat, cut, solar, earth, inner, middle;
+ uniform float tick, heat, cut, solar, earth, pixel;
+ uniform float edge[16];
+ uniform vec3 ink[16];
+ uniform int chosen;
  float noise(vec3 p){
    vec3 v=floor(p),s=fract(p);
    s=s*s*(3.-2.*s);
@@ -41,11 +45,20 @@ const fragmentShader = `
    col*=.54+.43*cloud+.28*bands;
    col+=shell*(.09*bands+.49*filaments)*(.12+light*.46);
    col+=inside*pow(max(0.,1.-r),2.)*(.62+.13*cloud);
-   col+=inside*band(r,inner,.015)*.24;
+   col+=inside*band(r,edge[0],.013)*.24;
    col+=shell*band(r,.89,.005)*.37;
    col+=shell*pow(rim,2.)*1.28+vec3(.45,.68,.83)*pow(rim,6.);
    col+=vec3(.64,.92,.98)*pow(max(sun,0.),12.)*.08;
-   col+=earth*vec3(-.04,-.068,.035);
+   if(earth>.5){
+     vec3 g=normalize(loc);
+     vec2 uv=vec2(.5+atan(g.x,g.z)/6.28318530718,.5+asin(clamp(g.y,-1.,1.))/3.14159265);
+     vec2 field=texture2D(atlas,uv).rg;
+     vec3 ocean=vec3(.01,.09,.3)*(.67+light*.58+.2*cloud);
+     vec3 land=mix(vec3(.035,.28,.42),vec3(.12,.93,.69),field.y)*(.65+.4*light+.1*cloud);
+     col=mix(ocean,land,field.x)+vec3(.035,.15,.34)*pow(rim,1.55);
+     col+=vec3(.12,.63,.97)*pow(rim,4.);
+     col+=vec3(.019,.035,.04)*filaments;
+   }
    if(solar>.5){
      float sp=noise(v*15.);
      col=shell*(.46+.20*sp+.19*cloud)+vec3(1.,.5,.055)*pow(cloud,3.)*.47;
@@ -53,11 +66,25 @@ const fragmentShader = `
      col+=inside*pow(1.-r,2.)*.62;
    }
    // A front-facing half-section reads as a radial abundance chart.
-   float slice=smoothstep(-.008,.008,N.x+cut*1.1-1.1);
-   vec3 material=r<inner?inside:(r<middle?vec3(.88,.30,.18):shell);
-   vec3 diagram=material*(.64+.19*noise(loc*39.)+.12*sin(r*120.));
-   diagram+=vec3(.65)*band(r,inner,.007)+vec3(.5)*band(r,middle,.006);
-   diagram+=vec3(.44)*band(N.x,1.1-1.1*cut,.009);
+   float slice=smoothstep(-.004,.004,N.x+cut*1.1-1.1);
+   vec3 diagram=vec3(0.);
+   if(slice>0.){
+     // Integrate color over the width of a pixel. Even bands narrower than
+     // one pixel contribute without inflating the element's share.
+     float aa=.5/max(1.,pixel), prev=0.;
+     for(int i=0;i<16;i++){
+       float end=edge[i];
+       float coverage=max(0.,min(end,r+aa)-max(prev,r-aa))/(2.*aa);
+       float d=min(r-prev,end-r);
+       float bevel=1.-smoothstep(0.,aa*4.,d);
+       float lit=(chosen<0||chosen==i)?1.:.32;
+       diagram+=ink[i]*coverage*lit*(.96-.21*bevel+.045*sin(260.*r));
+       prev=end;
+       if(prev>=1.)break;
+     }
+     diagram*=.92+.055*noise(loc*68.)+.105*N.y;
+     diagram+=vec3(.65)*band(N.x,1.1-1.1*cut,aa*3.);
+   }
    gl_FragColor=vec4(mix(col,diagram,slice),1.);
  }`
 function rgb(hex) {
@@ -139,8 +166,9 @@ function dots(group, o, u) {
       gl_Position=projectionMatrix*mv;
       gl_PointSize=clamp((.45+1.8*seed)*pixel*.015,.85,5.);
       shine=(.082+.53*seed)*(.7+.3*z);
+      shine*=smoothstep(4.,40.,pixel)*.74+.26;
       if(solar>.5)shine*=1.-smoothstep(1.,1.5,length(p));
-      if((modelViewMatrix*vec4(p,0.)).x>1.1-1.1*cut)shine*=1.-cut;
+      shine*=1.-cut;
     }`,
     fragmentShader: `varying float shine;uniform vec3 shell;void main(){
       float a=1.-smoothstep(.28,.5,distance(gl_PointCoord,vec2(.5)));
@@ -181,25 +209,58 @@ function flows(o) {
   )
 }
 
+function earthAtlas(sites) {
+  const map = document.createElement('canvas')
+  map.width = 360
+  map.height = 180
+  const c = map.getContext('2d')
+  c.fillStyle = '#000'
+  c.fillRect(0, 0, 360, 180)
+  for (const { lat, lon, index } of sites) {
+    c.fillStyle = 'rgb(255,' + Math.round(index * 255) + ',0)'
+    c.fillRect(lon + 179.5, 89.5 - lat, 1, 1)
+  }
+  return new T.CanvasTexture(map)
+}
+
 export function createPlanet(o, sites) {
   const group = new T.Group(),
     hot = o.id === 'sun',
     earth = o.id === 'earth'
   const uniforms = {
     tick: { value: 0 },
+    atlas: { value: earth ? earthAtlas(sites) : null },
     solar: { value: +hot },
     earth: { value: +earth },
     heat: { value: o.speed },
     shell: { value: rgb(o.light) },
-    inside: { value: rgb(layerColor(o, 0)) },
-    inner: { value: o.parts[0][1] / 100 },
-    middle: { value: hot ? 0.29 : 0 },
+    inside: { value: rgb(o.core) },
+    ink: { value: Array.from({ length: 16 }, () => new T.Color()) },
+    edge: { value: new Float32Array(16) },
+    chosen: { value: -1 },
+    detail: { value: 0 },
+    density: { value: 1 },
+    macro: { value: 0 },
+    isolate: { value: 0 },
+    region: { value: new T.Vector3() },
     cut: { value: 0 },
     pixel: { value: 1 },
     grow: { value: 1 },
     fade: { value: 1 },
   }
-  group.add(new T.Mesh(unit, new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader })))
+  function setBands(traces, atmosphere = false) {
+    const segments = bands(o, traces, atmosphere)
+    uniforms.chosen.value = -1
+    uniforms.edge.value.fill(1)
+    segments.forEach(({ color, end }, i) => {
+      uniforms.ink.value[i].copy(rgb(color))
+      uniforms.edge.value[i] = end
+    })
+    return segments
+  }
+  setBands(false)
+  const sphere = new T.Mesh(unit, new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader }))
+  group.add(sphere)
   group.add(aura(o.light, hot ? 0.82 : 0.38, hot ? 8 : 6.8))
   const current = flows(o)
   group.add(current)
@@ -209,5 +270,5 @@ export function createPlanet(o, sites) {
     plant = canopy(sites, uniforms)
     group.add(plant, aura('#1ac8d7', 0.17, 10.4))
   }
-  return { o, group, uniforms, current, plant }
+  return { o, group, uniforms, current, plant, setBands, sphere }
 }

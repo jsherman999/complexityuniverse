@@ -1,8 +1,9 @@
 import * as T from '../vendor/three.js'
 import { loadArt, sky, clamp, random, tau } from './art.js'
-import { score, compressed, byId, mix, formatSize, defaults } from './model.js'
+import { score, physicalSpan, mapSpan, mix, formatSize, defaults } from './model.js'
 import { planets } from './planets.js'
-import { loadRichness, coastlines } from './life.js'
+import { loadDiversity, coastlines, regions, direction } from './life.js'
+import { elements } from './elements.js'
 import { createPlanet } from './spheres.js'
 
 const V = T.Vector3,
@@ -46,7 +47,7 @@ export async function createMap(inspect) {
   const canvas = $('#space'),
     back = $('#sky'),
     labels = $('#labels')
-  const [sites, coast] = await Promise.all([loadRichness(), coastlines(), loadArt(true)])
+  const [sites, coast] = await Promise.all([loadDiversity(), coastlines(), loadArt(true)])
   const scene = new T.Scene(),
     camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 500000)
   camera.position.z = 200000
@@ -76,10 +77,114 @@ export async function createMap(inspect) {
   const earth = find('earth'),
     sun = find('sun')
   earth.group.add(coast)
-  const counts = new Map(sites.map((s) => [s.lat * 360 + s.lon, s.count]))
+  const index = new Map(sites.map((s) => [s.lat * 360 + s.lon, s.index]))
+  const marker = document.createElement('div')
+  marker.id = 'region'
+  marker.hidden = true
+  $('#space').after(marker)
+  const globePose = new Q()
+    .setFromAxisAngle(new V(0, 0, 1), -0.36)
+    .multiply(new Q().setFromAxisAngle(new V(0, 1, 0), -0.19))
+  let looking = null,
+    sliceBands = [],
+    shown = -1
+  function highlight(i) {
+    if (!selected) return
+    if (shown !== i) {
+      selected.uniforms.chosen.value = i
+      $('#detail')
+        .querySelectorAll('.element')
+        .forEach((el, k) => el.classList.toggle('lit', i === k))
+      shown = i
+      dirty = true
+    }
+  }
+  function key(traces, atmosphere = false) {
+    if (!selected) return
+    sliceBands = selected.setBands(traces, atmosphere)
+    shown = -1
+    sample = null
+    probe.hidden = true
+    dirty = true
+  }
+  function clearRegion() {
+    looking = null
+    marker.hidden = true
+    for (const button of document.querySelectorAll('[data-region]'))
+      button.setAttribute('aria-pressed', 'false')
+  }
+  function region(id) {
+    const old = looking
+    clearRegion()
+    pose.identity()
+    fitSelected()
+    if (id === old) return
+    looking = id
+    const point = regions[id === 'dna' ? 'amazon' : id]
+    earth.uniforms.region.value.copy(direction(point.lat, point.lon))
+    const { lon, lat } = point
+    const headOn = new Q()
+      .setFromAxisAngle(new V(1, 0, 0), (lat * tau) / 360)
+      .multiply(new Q().setFromAxisAngle(new V(0, 1, 0), (-lon * tau) / 360))
+    const macro = id === 'dna'
+    pose
+      .setFromAxisAngle(new V(0, 1, 0), macro ? 1.3 : 1.01)
+      .multiply(headOn)
+      .multiply(globePose.clone().invert())
+    const narrow = w <= 760 && h > 520
+    if (macro) {
+      const r = Math.min(w * 0.41, narrow ? h * 0.28 : h * 0.55)
+      target.zoom = clamp((2 * r) / (mapSpan(35) * unit), 0.45, 64)
+      const bodyRadius = (mapSpan(score(earth.o, target.weights)) * unit * target.zoom) / 2
+      const maxGrowth = (100 * unit * target.zoom) / 2 - bodyRadius
+      target.pan.x -= 0.96 * bodyRadius + 0.284 * maxGrowth
+    } else {
+      target.zoom *= 1.35
+      target.pan.x -= narrow ? w * 0.18 : w * 0.095
+    }
+    document.querySelector('[data-region="' + id + '"]').setAttribute('aria-pressed', 'true')
+    sample = null
+    dirty = skyDirty = true
+  }
+  function showRegion() {
+    if (!looking || looking === 'dna') {
+      marker.hidden = true
+      return
+    }
+    const { lat, lon } = regions[looking]
+    const pt = direction(lat, lon).applyQuaternion(globePose).applyQuaternion(rotation)
+    const x = earth.at.x + pt.x * earth.base * zoom,
+      y = earth.at.y - pt.y * earth.base * zoom
+    marker.style.transform = 'translate(' + x + 'px,' + y + 'px)'
+    marker.hidden = pt.z < 0 || x < 0 || x > w || y < 0 || y > h
+    marker.textContent =
+      (looking === 'amazon' ? 'Amazon' : 'Sahara') + ' · ' + (100 * index.get(lat * 360 + lon)).toFixed(1)
+  }
   const probe = $('#probe')
   let sample = null
   function readPoint() {
+    if (selected && sample && target.cut && !pointers.size) {
+      const dx = sample.x - selected.at.x,
+        dy = sample.y - selected.at.y
+      const r = Math.hypot(dx, dy) / (selected.base * zoom)
+      const band = dx >= 0 ? sliceBands.findIndex((b) => r >= b.start && r <= b.end) : -1
+      highlight(band)
+      if (band >= 0) {
+        const { symbol, percent, color } = sliceBands[band]
+        const text =
+          elements[symbol][0] +
+          ' · ' +
+          symbol +
+          '<br><strong style="color:' +
+          color +
+          '">' +
+          percent.toFixed(2) +
+          '% by mass</strong>'
+        if (probe.innerHTML !== text) probe.innerHTML = text
+        positionProbe()
+        return
+      }
+    }
     if (!sample || selected !== earth || target.physical || target.cut || pointers.size) {
       probe.hidden = true
       return
@@ -94,14 +199,17 @@ export async function createMap(inspect) {
     const v = new V(x, y, Math.sqrt(1 - x * x - y * y))
       .applyQuaternion(rotation.clone().invert())
       .applyQuaternion(coast.quaternion.clone().invert())
-    const lat = clamp(Math.floor((Math.asin(v.y) * 180) / tau) * 2 + 1, -89, 89)
-    const lon = clamp(Math.floor((Math.atan2(v.x, v.z) * 180) / tau) * 2 + 1, -179, 179)
-    const count = counts.get(lat * 360 + lon)
+    const lat = clamp(Math.floor((Math.asin(v.y) * 360) / tau) + 0.5, -89.5, 89.5)
+    const lon = clamp(Math.floor((Math.atan2(v.x, v.z) * 360) / tau) + 0.5, -179.5, 179.5)
+    const amount = index.get(lat * 360 + lon)
     const coord =
       Math.abs(lat) + '°' + (lat > 0 ? 'N' : 'S') + '  ' + Math.abs(lon) + '°' + (lon > 0 ? 'E' : 'W')
-    const value = count ? count.toLocaleString('en-US') + ' recorded species' : 'No records in this patch'
-    const str = coord + ' · Local peak<br><strong>' + value + '</strong>'
+    const value = amount ? 'Diversity · ' + (amount * 100).toFixed(1) + ' / 100' : 'No terrestrial data'
+    const str = coord + '<br><strong>' + value + '</strong>'
     if (probe.innerHTML !== str) probe.innerHTML = str
+    positionProbe()
+  }
+  function positionProbe() {
     probe.style.left = clamp(sample.x + 15, 8, w - 225) + 'px'
     probe.style.top = Math.max(6, sample.y - 83) + 'px'
     probe.hidden = false
@@ -184,6 +292,7 @@ export async function createMap(inspect) {
     orbit(paths, sun.home, earth.home.clone().lerp(find('jupiter').home, 0.38), ratio, tilt, 0.38, true)
     orbit(paths, sun.home, find('jupiter').home.clone().multiplyScalar(1.78), ratio, tilt, 0.29, true)
     skyDirty = dirty = true
+    clearRegion()
     if (selected) {
       prevPose.identity()
       prevPan.set(0, 0, 0)
@@ -192,6 +301,7 @@ export async function createMap(inspect) {
     } else reset()
   }
   function reset() {
+    clearRegion()
     target.pan.set(0, 0, 0)
     target.zoom = 1
     pose.identity()
@@ -204,14 +314,17 @@ export async function createMap(inspect) {
       freeH = side ? Math.max(140, h * 0.53 - 85) : h - 200
     const d =
       selected === earth && !target.physical && !target.cut
-        ? (Math.min(freeW * 0.8, freeH * 0.97) * score(selected.o, target.weights)) / 100
+        ? (Math.min(freeW * 0.8, freeH * 0.97) * mapSpan(score(selected.o, target.weights))) / 100
         : Math.min(freeW * 0.56, freeH * 0.68) * (selected.o.id === 'saturn' ? 0.76 : 1)
-    const size = target.physical ? compressed(selected.o) : score(selected.o, target.weights)
-    target.zoom = clamp(d / (size * unit), 0.45, 32)
+    const size = target.physical ? physicalSpan(selected.o) : mapSpan(score(selected.o, target.weights))
+    target.zoom = clamp(d / (size * unit), 0.45, 64)
     target.pan.set(side ? 0 : h <= 520 ? -w * 0.21 : -192, side ? h * 0.235 : 0, 0)
     dirty = true
   }
   function select(o) {
+    clearRegion()
+    highlight(-1)
+    if (selected) key(false)
     if (!selected && o) {
       prevPose.copy(pose)
       prevZoom = target.zoom
@@ -232,12 +345,14 @@ export async function createMap(inspect) {
     dirty = skyDirty = true
   }
   function physical(value) {
+    clearRegion()
     target.physical = +value
     if (selected) fitSelected()
     setLabels()
     dirty = true
   }
   function reweight(w) {
+    clearRegion()
     target.weights = w.slice()
     dirty = true
     setLabels()
@@ -245,11 +360,16 @@ export async function createMap(inspect) {
   }
   function cut(value) {
     if (target.cut !== +value) {
+      clearRegion()
       target.cut = +value
+      sample = null
+      key(false)
+      dirty = true
       if (selected === earth) fitSelected()
     }
   }
   function rotate(dx, dy) {
+    clearRegion()
     pose
       .premultiply(new Q().setFromAxisAngle(new V(0, 1, 0), dx * 0.006))
       .premultiply(new Q().setFromAxisAngle(new V(1, 0, 0), dy * 0.006))
@@ -262,7 +382,13 @@ export async function createMap(inspect) {
     target.pan.y = clamp(target.pan.y, -r, r)
   }
   function magnify(f, cx, cy) {
-    const next = clamp(target.zoom * f, 0.45, 32)
+    if (looking === 'dna' && cx === undefined) {
+      const ref = target.zoom
+      const offset = w <= 760 && h > 520 ? 0 : h <= 520 ? -w * 0.21 : -192
+      const r = clamp(ref * f, 0.45, 64) / ref
+      target.pan.x = offset + (target.pan.x - offset) * r
+    }
+    const next = clamp(target.zoom * f, 0.45, 64)
     if (cx !== undefined) {
       const center = new V(cx - w / 2, posY - cy, 0)
       target.pan
@@ -288,7 +414,10 @@ export async function createMap(inspect) {
         (b) =>
           b.group.visible &&
           Math.hypot(b.at.x - x, b.at.y - y) <
-            Math.max(16, b.base * zoom * (b === earth && mode < 0.5 ? 2.65 : 1.09)),
+            Math.max(
+              16,
+              b.base * zoom * (b === earth && mode < 0.5 ? 1 + earth.uniforms.grow.value * 0.77 : 1.09),
+            ),
       )
       .sort((a, b) => b.at.z - a.at.z)[0]
   }
@@ -297,9 +426,10 @@ export async function createMap(inspect) {
     return [Math.hypot(a.x - b.x, a.y - b.y), (a.x + b.x) / 2, (a.y + b.y) / 2]
   }
   canvas.addEventListener('pointerleave', (e) => {
-    if (e.pointerType === 'mouse') {
+    if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
       sample = null
       probe.hidden = true
+      highlight(-1)
     }
   })
   canvas.addEventListener('pointerdown', (e) => {
@@ -315,7 +445,7 @@ export async function createMap(inspect) {
       x = e.clientX,
       y = e.clientY
     if (!p) {
-      if (selected === earth) {
+      if (selected === earth || target.cut) {
         sample = { x, y }
         readPoint()
       }
@@ -342,7 +472,7 @@ export async function createMap(inspect) {
     if (e.type === 'pointerup' && wasDown && !dragged) {
       const item = hit(e.clientX, e.clientY)
       if (item) inspect(item.o)
-      else if (selected === earth) {
+      else if (selected === earth || target.cut) {
         sample = { x: e.clientX, y: e.clientY }
         readPoint()
       }
@@ -372,7 +502,7 @@ export async function createMap(inspect) {
       const radius = b.base * zoom
       const width = o.name.length * 7 + 16 + (target.physical && o.id === 'sun' ? 40 : 0),
         height = compact ? 24 : 44
-      const lift = b === earth ? earth.uniforms.grow.value * 0.77 : 0
+      const lift = b === earth ? earth.uniforms.grow.value * 0.5 : 0
       const offset = radius * (1 + lift + (o.id === 'saturn' ? 0.27 : 0)) + 10
       const locations = [
         [0, offset],
@@ -454,7 +584,7 @@ export async function createMap(inspect) {
     for (const b of bodies) {
       const { o, group, uniforms: u, plant, current } = b
       const points = score(o, weights)
-      const size = mix(points, compressed(o), mode)
+      const size = mix(mapSpan(points), physicalSpan(o), mode)
       const goal = (unit * size) / 2
       b.base = ease(b.base, goal, f)
       changing = changing || b.base !== goal
@@ -464,12 +594,21 @@ export async function createMap(inspect) {
       u.tick.value = t
       u.cut.value = ease(u.cut.value, b === selected ? target.cut : 0, f)
       changing = changing || u.cut.value !== (b === selected ? target.cut : 0)
+      current.visible = u.cut.value < 0.25
       current.rotation.z = t * 0.032 * o.speed
       if (plant) {
-        plant.rotation.set(0.02, -0.28 + t * 0.007, -0.28)
+        plant.quaternion.copy(globePose)
         coast.quaternion.copy(plant.quaternion)
+        b.sphere.quaternion.copy(plant.quaternion)
+        const macro = looking === 'dna'
+        u.isolate.value = ease(u.isolate.value, looking && !macro ? 1 : 0, f)
+        u.macro.value = ease(u.macro.value, macro ? 1 : 0, f)
         coast.visible = u.cut.value < 0.1
-        u.grow.value = (score(byId.snail, weights) / points - 1) * (1 - mode) * (1 - u.cut.value)
+        u.grow.value = (100 / mapSpan(points) - 1) * (1 - mode) * (1 - u.cut.value)
+        const lod = clamp((unit * zoom * mapSpan(35) * 0.5 - (compact ? 44 : 74)) / (compact ? 105 : 171))
+        u.detail.value = lod * lod * (3 - 2 * lod)
+        u.density.value = px
+        plant.userData.level(u.detail.value)
         u.fade.value = (1 - mode) * (1 - u.cut.value)
         plant.visible = u.fade.value > 0.015
       }
@@ -482,6 +621,7 @@ export async function createMap(inspect) {
     labelsChanged = false
     const amount = Math.round(zoom * 100) + '%'
     if ($('#amount').textContent !== amount) $('#amount').textContent = amount
+    showRegion()
     readPoint()
     renderer.render(scene, camera)
     dirty = moving || changing || weights.some((v, i) => v !== target.weights[i])
@@ -489,13 +629,16 @@ export async function createMap(inspect) {
   addEventListener('resize', resize)
   setLabels()
   resize()
-  bodies.forEach((b) => (b.base = (score(b.o) * unit) / 2))
+  bodies.forEach((b) => (b.base = (mapSpan(score(b.o)) * unit) / 2))
   requestAnimationFrame(render)
   return {
     physical,
     select,
     reset,
     cut,
+    region,
+    key,
+    highlight,
     magnify,
     rotate,
     move,

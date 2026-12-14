@@ -1,6 +1,7 @@
 import { createMap } from './map.js'
 import { defaults, dimensions, formatSize, score, byId } from './model.js'
-import { planets, layerColor } from './planets.js'
+import { planets } from './planets.js'
+import { elements, bands } from './elements.js'
 import { icon } from './icons.js'
 
 const $ = (q) => document.querySelector(q)
@@ -64,62 +65,127 @@ function inspect(o) {
 }
 function renderDetail() {
   const o = selected
-  const earth = o.id === 'earth'
-  const key =
-    earth && !physical
-      ? '<p><strong>DNA canopy</strong> · Taller strands mark more recorded species, up to a span of 100 CU. Survey effort varies. Tap or point at the globe to sample it.</p>'
-      : ''
-  const bars = o.parts
-    .map(([, p], i) => '<span style="--c:' + layerColor(o, i) + ';width:' + p + '%"></span>')
-    .join('')
-  const rows = o.parts
-    .map(
-      ([name, p], i) =>
-        '<div class="row"><span><i style="--c:' +
-        layerColor(o, i) +
-        '"></i>' +
-        name +
-        '</span><b>' +
-        p +
-        '%</b></div>',
-    )
-    .join('')
+  const living = o.id === 'earth' && !physical
+  const giant = o.source.startsWith('Illustrative')
+  const key = living
+    ? `<div id="canopy">
+    <p><strong>DNA canopy</strong> · Taller, denser fibers mark more diverse vertebrate lineages on land. Zoom in to see the double helices.</p>
+    <div class="regions"><button data-region="amazon">Amazon</button><button data-region="sahara">Sahara</button><button data-region="dna">See DNA</button></div>
+    <small>Tap the globe for a diversity score out of 100.</small></div>`
+    : ''
   const ratings = dimensions
     .map(([name], i) => '<div class="row"><span>' + name + '</span><b>' + o.ratings[i] + ' / 5</b></div>')
     .join('')
   $('article').style.setProperty('--tone', o.color)
-  $('article').innerHTML =
-    '<span class="eyebrow">' +
-    o.kind.toUpperCase() +
-    '</span><h2>' +
-    o.name +
-    '</h2><b>' +
-    score(o, weights) +
-    ' CU &nbsp;·&nbsp; ' +
-    o.length +
-    '</b>' +
-    key +
-    '<h4>Material mix</h4><div class="bar">' +
-    bars +
-    '</div>' +
-    rows +
-    '<small>Approximate shares by mass</small><button id="cut" aria-pressed="false">' +
-    icon('network') +
-    ' Show cross section</button>' +
-    '<p><strong>' +
-    o.state +
-    '</strong> · ' +
-    o.story +
-    '</p><details><summary>Complexity ratings</summary>' +
-    ratings +
-    '</details>'
-  $('#cut').onclick = () => {
-    const show = $('#cut').getAttribute('aria-pressed') === 'false'
-    $('#cut').setAttribute('aria-pressed', show)
-    $('#cut').innerHTML = icon('network') + (show ? ' Hide cross section' : ' Show cross section')
-    map.cut(show)
+  $('article').innerHTML = `
+   <span class="eyebrow">${o.kind.toUpperCase()}</span>
+   <h2>${o.name}</h2>
+   <b>${score(o, weights)} CU &nbsp;·&nbsp; ${o.length}</b>
+   ${key}
+   <button id="cut" aria-pressed="false"></button>
+   <div class="elements">
+    <h4>Elements by mass</h4>
+    <small id="basis">${o.source}</small>
+    ${giant ? '<div class="regions" id="sample"><button aria-pressed="true">Whole planet</button><button aria-pressed="false">Atmosphere</button></div>' : ''}
+    <div id="subset" hidden><button aria-pressed="true">All elements</button><button aria-pressed="false">Below 2%</button></div>
+    <div class="bar"></div>
+    <div class="legend"></div>
+    <small id="readout"></small>
+    <small id="note" hidden>${giant ? 'Giant-planet interiors are uncertain. These shares illustrate one possible mixture. ' : ' '}Band width shows mass share. The order is by abundance, from the center out.</small>
+   </div>
+   <p><strong>${o.state}</strong> · ${o.story}</p>
+   <details><summary>Complexity ratings</summary>${ratings}</details>`
+  let cut = false,
+    traces = false,
+    atmosphere = false
+  function legend() {
+    map.key(traces, atmosphere)
+    const parts = bands(o, traces, atmosphere)
+    const sum = parts.reduce((t, p) => t + p.percent, 0)
+    const prompt = traces
+      ? 'Magnified bands · ' + sum.toFixed(2) + '% of listed mass'
+      : 'Select an element to locate its band.'
+    $('.bar').innerHTML = parts
+      .map((p) => '<span style="--c:' + p.color + ';width:' + 100 * (p.end - p.start) + '%"></span>')
+      .join('')
+    $('.legend').innerHTML = parts
+      .map(
+        ({ symbol, percent, color }) =>
+          '<button class="element" style="--c:' +
+          color +
+          '"><i>' +
+          symbol +
+          '</i><span>' +
+          elements[symbol][0] +
+          '</span><b>' +
+          percent.toFixed(2) +
+          '%</b></button>',
+      )
+      .join('')
+    $('#readout').textContent = prompt
+    if (giant) {
+      $('#basis').textContent = atmosphere ? 'Observed gases · NASA fact sheets' : o.source
+      $('#note').textContent = atmosphere
+        ? 'Gas measurements converted to elemental mass shares. These describe the atmosphere alone.'
+        : 'The interior is uncertain. These shares illustrate one possible bulk mixture. Width shows mass share.'
+      $('#sample').hidden = !cut
+      document.querySelectorAll('#sample button').forEach((b, i) => {
+        b.setAttribute('aria-pressed', atmosphere === !!i)
+        b.onclick = () => {
+          traces = false
+          atmosphere = !!i
+          legend()
+        }
+      })
+    }
+    $('#subset').hidden = !cut || !bands(o, true, atmosphere).length
+    document.querySelectorAll('#subset button').forEach((b, i) => {
+      b.setAttribute('aria-pressed', traces === !!i)
+      b.onclick = () => {
+        traces = !!i
+        legend()
+      }
+    })
+    document.querySelectorAll('.element').forEach((button, i) => {
+      button.onpointerenter = () => {
+        if (cut) map.highlight(i)
+      }
+      button.onpointerleave = () => map.highlight(-1)
+      button.onfocus = () => {
+        if (cut) map.highlight(i)
+      }
+      button.onblur = () => map.highlight(-1)
+      button.onclick = () => {
+        const symbol = parts[i].symbol
+        if (!cut) drawSection(true)
+        if (!traces && parts[i].percent < 2) {
+          traces = true
+          legend()
+        }
+        map.highlight(bands(o, traces, atmosphere).findIndex((p) => p.symbol === symbol))
+      }
+    })
   }
-  map.cut(false)
+  function drawSection(show) {
+    cut = show
+    traces = false
+    atmosphere = false
+    map.cut(cut)
+    if (living) $('#canopy').hidden = cut
+    $('#note').hidden = !cut
+    $('#cut').setAttribute('aria-pressed', cut)
+    $('#cut').innerHTML =
+      '<svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18m0-15a6 6 0 0 1 0 12m0-9a3 3 0 0 1 0 6"/></svg>' +
+      (cut ? 'Hide cross section' : 'Show cross section')
+    detail.scrollTop = 0
+    legend()
+  }
+  $('#cut').onclick = () => drawSection(!cut)
+  drawSection(false)
+  for (const button of document.querySelectorAll('[data-region]')) {
+    button.setAttribute('aria-pressed', 'false')
+    button.onclick = () => map.region(button.dataset.region)
+  }
   $('.step span').textContent = String(planets.indexOf(o) + 1).padStart(2, '0') + ' / ' + planets.length
 }
 function step(i) {
