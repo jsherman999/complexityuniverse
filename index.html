@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#060611" />
+    <meta
+      name="description"
+      content="What if a garden snail were larger than the Sun? Explore an interactive solar system sized by layers, specialization, coordination and stored instructions."
+    />
+    <meta property="og:title" content="Complexity Universe" />
+    <meta
+      property="og:description"
+      content="Explore the solar system on a different scale. A visual thought experiment with a short film and an adjustable map."
+    />
+    <meta
+      property="og:image"
+      content="https://jsherman999.github.io/complexityuniverse/assets/preview.jpg"
+    />
+    <title>Complexity Universe</title>
+    <link rel="icon" href="assets/orbit.svg" />
+    <link rel="preload" href="assets/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="src/fonts.css" />
+    <link rel="stylesheet" href="src/style.css" />
+  </head>
+  <body>
+    <main aria-label="Interactive solar system">
+      <canvas id="sky" aria-hidden="true"></canvas
+      ><canvas
+        id="space"
+        tabindex="0"
+        aria-label="Solar system map. Drag or use arrow keys to rotate. Shift-drag to pan. Zoom with plus and minus. Press zero to reset. Use Objects for a list."
+      ></canvas>
+      <div id="labels"></div>
+      <div id="probe" hidden></div>
+      <div id="loading" role="status">Mapping the solar system…</div>
+      <header>
+        <h1><img src="assets/orbit.svg" alt="" />Complexity Universe</h1>
+        <div class="switch capsule" role="group" aria-label="Size objects by">
+          <button id="complex" aria-pressed="true"><i data-i="network"></i>Complexity</button>
+          <button title="Compressed diameters" id="physical" aria-pressed="false">
+            <i data-i="ruler"></i>Physical size
+          </button>
+        </div>
+        <div class="actions">
+          <button id="about" aria-label="How it works">
+            <i data-i="info"></i><span>How it works</span>
+          </button>
+          <button id="watch"><i data-i="play"></i>Watch film</button>
+        </div>
+      </header>
+      <footer>
+        <div class="tools">
+          <button class="capsule" id="browse" aria-expanded="false" aria-controls="catalog">
+            <i data-i="grid"></i>Objects<i data-i="up"></i>
+          </button>
+          <button
+            class="capsule square"
+            id="sound"
+            aria-pressed="false"
+            aria-label="Play soundtrack"
+            title="Play soundtrack"
+          >
+            <i data-i="mute"></i>
+          </button>
+        </div>
+        <div id="guide">
+          <span><i data-i="hand"></i>Drag to rotate</span>
+          <span><i data-i="mouse"></i>Scroll to zoom</span>
+          <span><i data-i="pointer"></i>Select to inspect</span>
+        </div>
+        <div class="tools">
+          <div class="zoom capsule">
+            <button id="minus" title="Zoom out (−)" aria-label="Zoom out"><i data-i="minus"></i></button>
+            <button id="amount" title="Reset zoom (0)" aria-label="Reset zoom">100%</button>
+            <button id="plus" title="Zoom in (+)" aria-label="Zoom in"><i data-i="plus"></i></button>
+          </div>
+          <button
+            id="reset"
+            class="capsule square"
+            title="Fit all objects (0)"
+            aria-label="Fit all objects"
+          >
+            <i data-i="fit"></i>
+          </button>
+        </div>
+      </footer>
+      <section id="catalog" class="panel" aria-label="Objects" hidden>
+        <div class="heading">
+          <h2>Objects</h2>
+          <button class="close" aria-label="Close objects"><i data-i="x"></i></button>
+        </div>
+        <div id="list"></div>
+      </section>
+      <section id="detail" class="panel" aria-label="Object details" hidden>
+        <button class="close" aria-label="Close details"><i data-i="x"></i></button>
+        <article></article>
+        <div class="step">
+          <button id="prev" aria-label="Previous object"><i data-i="left"></i></button><span></span
+          ><button id="next" aria-label="Next object"><i data-i="right"></i></button>
+        </div>
+      </section>
+      <p role="status" id="toast" hidden></p>
+    </main>
+    <dialog id="model" aria-labelledby="modelTitle">
+      <div class="heading">
+        <h2 id="modelTitle">How it works</h2>
+        <button class="close" aria-label="Close"><i data-i="x"></i></button>
+      </div>
+      <div class="inside">
+        <h3>What if size measured organization?</h3>
+        <p>
+          Gravity and pressure explain a star’s broad structure. To describe a snail finding food, follow
+          the signal from a tentacle through nerves to a muscle. Here, those extra connections make the
+          snail bigger.
+        </p>
+        <p>
+          Each object gets four ratings from 0 to 5. Multiply their weighted average by 20 for a score in
+          <strong>complexity units (CU)</strong>. Each point adds the same length to the diameter of a
+          globe, the axis of the DNA in the film or the length of the snail.
+        </p>
+        <p>
+          Select Earth to explore its DNA canopy. Its tallest strands mark places with the most recorded
+          species.
+        </p>
+        <div class="row">
+          <h4>Adjust the weights</h4>
+          <button id="defaults">Reset</button>
+        </div>
+        <div id="weights"></div>
+        <div id="comparison" aria-live="polite"></div>
+        <p>
+          These ratings are judgments for a thought experiment. They favor biological organization. A model
+          that counted the detail in solar turbulence might give the Sun a much higher score.
+        </p>
+        <details>
+          <summary>What does physical size show?</summary>
+          <p>
+            This view hides the canopy and scales each sphere by diameter raised to the power 0.32, keeping
+            small planets visible. Distances and orbits are schematic in both views.
+          </p>
+        </details>
+        <details>
+          <summary>Where do the layers and DNA come from?</summary>
+          <p>
+            Each cross section uses color bands whose radial widths show approximate shares by mass. They’re
+            charts of the material mix. Faster pulses suggest more energetic processes.
+          </p>
+          <p>
+            Each 2° patch uses the largest local count of recorded species inside it. More surveying can
+            raise the count. Gaps can mean missing data.
+            <a href="https://doi.org/10.5281/zenodo.17591681" target="_blank" rel="noopener"
+              >El-Gabbas (2026), GBIF observations</a
+            >, adapted under
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener"
+              >CC BY 4.0</a
+            >.
+          </p>
+        </details>
+        <details>
+          <summary>About the project</summary>
+          <p>
+            The film uses the default weights. The artwork combines generated illustrations with procedural
+            animation and an original score. See the
+            <a
+              href="https://github.com/jsherman999/complexityuniverse#readme"
+              target="_blank"
+              rel="noopener"
+              >project notes and sources</a
+            >
+            for the full model.
+          </p>
+        </details>
+        <button class="primary" id="apply">Explore this scale<i data-i="right"></i></button>
+      </div>
+    </dialog>
+    <dialog id="film" aria-label="Complexity Universe short film">
+      <button class="close" aria-label="Close film"><i data-i="x"></i></button>
+      <video
+        id="player"
+        controls
+        playsinline
+        preload="none"
+        src="assets/complexity-universe.mp4"
+        aria-label="Complexity Universe, 54 seconds with instrumental music and on-screen text"
+      >
+        <track kind="descriptions" src="film/descriptions.vtt" srclang="en" label="English" />
+      </video>
+    </dialog>
+    <audio id="music" loop preload="none" src="assets/score.m4a"></audio>
+    <noscript
+      >This map needs JavaScript.
+      <a href="assets/complexity-universe.mp4">Play the short film</a>.</noscript
+    >
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>

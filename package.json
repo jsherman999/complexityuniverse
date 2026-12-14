@@ -1,0 +1,20 @@
+{
+  "name": "complexity-universe",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "python3 -m http.server 8080 --bind 127.0.0.1",
+    "serve": "http-server -p 8080 -a 127.0.0.1 -c-1",
+    "test": "node --test test/*.test.js",
+    "test:browser": "node test/browser.mjs",
+    "build:vendor": "esbuild scripts/three.js --bundle --minify --format=esm --outfile=vendor/three.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "http-server": "14.1.1",
+    "playwright": "1.66.0",
+    "three": "0.187.0",
+    "topojson-client": "3.1.0",
+    "world-atlas": "2.0.2"
+  }
+}
